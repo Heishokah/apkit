@@ -1,0 +1,12 @@
+data/debug.keystore
+data/jobs/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.idsig
+*.keystore
+*.jks
+templates/*/build/
+dist/
+.DS_Store
+Thumbs.db
