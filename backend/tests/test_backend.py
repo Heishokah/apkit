@@ -799,6 +799,114 @@ class LanTests(unittest.TestCase):
         self.assertEqual(url, f"http://192.168.1.50:{port}/api/builds/{job.id}/download")
 
 
+class NetworkUrlTests(unittest.TestCase):
+    def lan(self, route, hosts=(), env=""):
+        sock = MagicMock()
+        sock.__enter__.return_value.getsockname.return_value = (route, 1)
+        with patch.object(main.socket, "socket", return_value=sock), \
+                patch.object(main.socket, "gethostbyname_ex", return_value=("h", [], list(hosts))), \
+                patch.dict(os.environ, {"APKIT_LAN_IP": env}):
+            return main.lan_ip()
+
+    def test_lan_ip_filters_and_ranks(self):
+        for bad in ("169.254.0.21", "127.0.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.168.56.1"):
+            with self.subTest(bad):
+                self.assertIsNone(self.lan(bad))
+                self.assertEqual(self.lan(bad, ["192.168.1.7"]), "192.168.1.7")
+        self.assertIsNone(self.lan("169.254.1.1", []))
+        self.assertEqual(self.lan("172.16.0.2", ["192.168.1.7"]), "192.168.1.7")
+        self.assertEqual(self.lan("172.20.0.1", ["10.0.0.5"]), "10.0.0.5")
+
+    def test_lan_ip_override_is_validated(self):
+        self.assertEqual(self.lan("192.168.1.7", env="10.1.2.3"), "10.1.2.3")
+        self.assertEqual(self.lan("192.168.1.7", env="169.254.1.1"), "192.168.1.7")
+
+    def test_virtualbox_override_and_blank_value(self):
+        self.assertIsNone(self.lan("192.168.56.1", env="192.168.56.1"))
+        self.assertEqual(self.lan("192.168.1.7", env="192.168.56.1"), "192.168.1.7")
+        with patch.object(main, "lan_ip", return_value=None):
+            for value, warned in (("", False), ("   ", False), ("192.168.56.1", True)):
+                with self.subTest(value=value), patch.dict(os.environ, {"APKIT_LAN_IP": value}):
+                    self.assertEqual("se ignora" in "".join(main.startup_urls("0.0.0.0", 8000)), warned)
+                    self.assertIsNone(main.share_ip("0.0.0.0"))
+
+    def test_share_ip_and_startup_lines(self):
+        with patch.object(main, "lan_ip", return_value="192.168.1.50") as lan, \
+                patch.dict(os.environ, {"APKIT_LAN_IP": ""}):
+            lines = main.startup_urls("0.0.0.0", 8000)
+            self.assertEqual(lan.call_count, 1)
+            self.assertTrue(lines[0].endswith("http://127.0.0.1:8000"))
+            self.assertIn("http://192.168.1.50:8000", lines[1])
+            self.assertEqual(len(main.startup_urls("127.0.0.1", 8000)), 1)
+            self.assertIsNone(main.share_ip("127.0.0.1"))
+            self.assertEqual(main.share_ip("10.0.0.9"), "10.0.0.9")
+        with patch.object(main, "lan_ip", return_value=None):
+            self.assertIsNone(main.share_ip("0.0.0.0"))
+            self.assertNotIn("http://0.0.0.0", "".join(main.startup_urls("0.0.0.0", 8000)))
+
+
+class OriginAndHeaderTests(unittest.TestCase):
+    setUp = ApiTests.setUp
+
+    def request(self, method, path, headers, body=""):
+        head = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        with socket.create_connection(self.server.server_address, timeout=5) as sock:
+            sock.sendall(f"{method} {path} HTTP/1.1\r\n{head}Connection: close\r\n\r\n{body}".encode())
+            reply = b""
+            while chunk := sock.recv(65536):
+                reply += chunk
+        return reply.decode("latin-1")
+
+    def test_localhost_and_loopback_are_not_mixed(self):
+        for origin, host, allowed in (("localhost", "localhost", True), ("127.0.0.1", "127.0.0.1", True),
+                                      ("localhost", "127.0.0.1", False), ("127.0.0.1", "localhost", False)):
+            reply = self.request("POST", "/api/validate", {"Host": host, "Origin": f"http://{origin}",
+                                 "Content-Type": "application/json", "Content-Length": "2"}, "{}")
+            with self.subTest(origin=origin, host=host):
+                self.assertEqual(reply.split()[1] != "403", allowed)
+
+    def test_security_headers(self):
+        job = main.Job("html")
+        job.dir.mkdir(parents=True)
+        job.apk = job.dir / "a-debug.apk"
+        job.apk.write_bytes(b"apk")
+        job.status, job.finished = "done", time.time()
+        main.JOBS[job.id] = job
+        self.addCleanup(main.JOBS.pop, job.id, None)
+        for path in ("/", "/api/health", f"/api/builds/{job.id}/download"):
+            reply = self.request("GET", path, {"Host": "x"}).split("\r\n\r\n")[0]
+            for header in ("X-Content-Type-Options: nosniff", "X-Frame-Options: DENY", "Referrer-Policy: no-referrer"):
+                with self.subTest(path=path, header=header):
+                    self.assertIn(header, reply)
+
+
+class StatusBarJavaTests(unittest.TestCase):
+    SOURCES = ("templates/webview-base/src/java/com/apkit/base/MainActivity.java",
+               "templates/pdf-base/src/java/com/apkit/pdf/PdfActivity.java")
+
+    @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "requiere un JDK")
+    def test_contrast_choice_and_api21_darkening(self):
+        # El java del mismo JDK que javac: en Windows el PATH puede traer uno más antiguo.
+        javac = Path(shutil.which("javac")).resolve()
+        java = javac.with_name("java" + javac.suffix)
+        for relative in self.SOURCES:
+            source = (Path(__file__).resolve().parents[2] / relative).read_text(encoding="utf-8")
+            methods = "".join(re.search(rf"    private static \w+ {name}\(.*?\n    }}\n", source, re.S)[0]
+                              for name in ("channel", "prefersDarkIcons", "darkenForLightIcons"))
+            if "luminance(color)" in methods:
+                methods += re.search(r"    private static double luminance\(.*?\n    }\n", source, re.S)[0]
+            program = ('public class T {\n' + methods + 'public static void main(String[] a) {\n'
+                       'for (int c : new int[]{0x000000,0x4D4D8F,0x7D7DFF,0x808080,0xA0A0A0,0xFFFFFF,0xFFFF00})\n'
+                       'System.out.print((prefersDarkIcons(c) ? 1 : 0) + "" + '
+                       '(prefersDarkIcons(darkenForLightIcons(0xFF000000 | c)) ? 1 : 0) + " ");\n}}\n')
+            with self.subTest(relative), tempfile.TemporaryDirectory() as folder:
+                Path(folder, "T.java").write_text(program, encoding="utf-8")
+                subprocess.run([str(javac), "T.java"], cwd=folder, check=True, capture_output=True, timeout=60)
+                out = subprocess.run([str(java), "-cp", folder, "T"], capture_output=True, text=True, timeout=60)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.split(), ["00", "00", "10", "10", "10", "10", "10"])
+
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import release  # noqa: E402
@@ -1876,6 +1984,16 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(release.EXPECTED_FILES), 27)
         for name in release.EXPECTED_FILES:
             self.assertTrue(Path(release.ROOT, name).is_file(), name)
+
+    def test_git_folder_is_not_packaged(self):
+        root, final = self.project()
+        Path(root, ".git").mkdir()
+        Path(root, ".git/HEAD").write_text("ref", encoding="utf-8")
+        Path(root, "debug.log").write_text("x", encoding="utf-8")
+        with patch.object(release, "ROOT", root):
+            release.build()
+        with zipfile.ZipFile(final) as zf:
+            self.assertEqual(len(zf.namelist()), 27)
 
     def test_complete_project_is_packaged(self):
         root, final = self.project()

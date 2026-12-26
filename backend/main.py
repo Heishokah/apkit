@@ -6,6 +6,7 @@ import struct, sys
 from collections import deque
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 from xml.sax.saxutils import escape
@@ -240,8 +241,28 @@ def health_report():
             "features": {"icon": "PNG", "status_bar_color": "solo si la plantilla define statusBarColor en colors.xml"}}
 
 
+# De más a menos probable como LAN doméstica; cualquier otra IPv4 utilizable va al final.
+LAN_PREFERENCE = tuple(map(IPv4Network, ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12")))
+VIRTUALBOX_HOST_IP = "192.168.56.1"  # adaptador "solo anfitrión": el teléfono no llega a él
+
+
+def usable_ipv4(text):
+    """IPv4Address que otro equipo podría usar, o None."""
+    try:
+        ip = IPv4Address(text.strip())
+    except ValueError:
+        return None
+    if (ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast
+            or ip.is_reserved or ip.packed[0] == 0 or str(ip) == VIRTUALBOX_HOST_IP):
+        return None
+    return ip
+
+
 def lan_ip():
-    """IP de la red local, o None. Un connect UDP no envía paquetes."""
+    """IP de la red local, o None. APKIT_LAN_IP manda si es válida. Un connect UDP no envía paquetes."""
+    forced = usable_ipv4(os.environ.get("APKIT_LAN_IP", ""))
+    if forced:
+        return str(forced)
     candidates = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -253,7 +274,31 @@ def lan_ip():
         candidates += socket.gethostbyname_ex(socket.gethostname())[2]
     except OSError:
         pass
-    return next((ip for ip in candidates if not ip.startswith(("127.", "0."))), None)
+    usable = [ip for ip in map(usable_ipv4, candidates) if ip]
+
+    def rank(ip):
+        return next((n for n, net in enumerate(LAN_PREFERENCE) if ip in net), len(LAN_PREFERENCE))
+
+    return str(min(usable, key=rank)) if usable else None  # min() respeta el orden en empates
+
+
+def share_ip(bound):
+    """IP que se puede dar a otro equipo según la dirección de escucha, o None."""
+    if bound == "0.0.0.0":
+        return lan_ip()
+    return None if IPv4Address(bound).is_loopback else bound
+
+
+def startup_urls(bound, port):
+    lines = [f"apkit {VERSION} en http://{'127.0.0.1' if bound == '0.0.0.0' else bound}:{port}"]
+    if bound == "0.0.0.0":
+        forced = os.environ.get("APKIT_LAN_IP", "").strip()
+        if forced and not usable_ipv4(forced):
+            lines.append("AVISO: APKIT_LAN_IP no es una IPv4 utilizable; se ignora.")
+        ip = lan_ip()
+        lines.append(f"Desde tu teléfono (misma Wi-Fi): http://{ip}:{port}" if ip else
+                     "AVISO: no se detectó una IP de red local utilizable; define APKIT_LAN_IP para el teléfono.")
+    return lines
 
 
 def zip_members(data: bytes):
@@ -324,7 +369,21 @@ def read_zip(data: bytes, dest: Path | None = None):
 
 # Grupo 1: cadenas, que se conservan ("/*" dentro de ellas no abre comentario).
 CSS_COMMENT_RE = re.compile(r"""("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|/\*.*?(?:\*/|\Z)""", re.S)
-CSS_REF_RE = re.compile(r"""\burl\(\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^)"'\s]+))?|@import\s*(?:"([^"\n]*)"|'([^'\n]*)')""", re.I)
+CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([\s\S]))")
+
+
+def css_unescape(match):
+    """Decodifica solo caracteres que no cambian la estructura (ni comillas, ni barra inversa, ni paréntesis)."""
+    code = int(match[1], 16) if match[1] else ord(match[2])
+    char = chr(code) if code < 128 else ""
+    return char if char and (char.isalnum() or char in "@:/._-") else match[0]
+
+
+# Las cadenas y los escapes sueltos se consumen enteros: un "url(" dentro de ellos es solo texto.
+CSS_REF_RE = re.compile(
+    r"""\burl\(\s*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|([^)"'\s]+))?"""
+    r"""|@import\s*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)')"""
+    r"""|\\.|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?""", re.I | re.S)
 DIAG_FILE_CHARS, DIAG_TOTAL_CHARS = 1_000_000, 8_000_000
 DIAG_PARTIAL = "Diagnóstico parcial: parte del contenido HTML/CSS es demasiado grande o no se pudo analizar."
 EXTERNAL_WARNING = "Hay recursos externos (https:// o //servidor/): la app necesitará el permiso INTERNET."
@@ -333,8 +392,11 @@ LINK_WITHOUT_DOWNLOAD = {"canonical", "alternate", "author", "license", "me", "d
 
 
 def css_refs(css):
-    for match in CSS_REF_RE.finditer(CSS_COMMENT_RE.sub(lambda m: m[1] or " ", css)):
-        yield next((g for g in match.groups() if g), "")
+    clean = CSS_COMMENT_RE.sub(lambda m: m[1] or " ", css)
+    # Después de quitar comentarios, para que un "\\2f*" no abra uno.
+    for match in CSS_REF_RE.finditer(CSS_ESCAPE_RE.sub(css_unescape, clean)):
+        if match[0][0] not in "\\\"'":  # url( o @import, no una cadena
+            yield next((g for g in match.groups() if g), "")
 
 
 def srcset_urls(value):
@@ -1363,6 +1425,12 @@ class Handler(BaseHTTPRequestHandler):
     def version_string(self):
         return f"apkit/{VERSION}"
 
+    def end_headers(self):  # también cubre la descarga y los errores de http.server
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
     def check_origin(self):
         origin = self.headers.get("Origin")
         if origin is None:
@@ -1461,7 +1529,7 @@ class Handler(BaseHTTPRequestHandler):
         if info is None:
             return self.send(404, {"detail": "Compilación no encontrada o caducada."})
         if not match[2]:
-            ip = None if self.server.server_address[0].startswith("127.") else lan_ip()
+            ip = share_ip(self.server.server_address[0]) if ready else None
             port = self.server.server_address[1]
             info["apk_available"] = ready
             info["download_url"] = f"http://{ip}:{port}/api/builds/{info['id']}/download" if ready and ip else None
@@ -1705,10 +1773,8 @@ if __name__ == "__main__":
     host = "127.0.0.1" if args.local else HOST
     with create_server(host, args.port) as server:
         bound = server.server_address[0]
-        print(f"apkit {VERSION} en http://{bound}:{args.port}")
+        print(*startup_urls(bound, server.server_address[1]), sep="\n")
         print(*sdk_report(), sep="\n")
-        if bound == "0.0.0.0" and lan_ip():
-            print(f"Desde tu teléfono (misma Wi-Fi): http://{lan_ip()}:{args.port}")
         if not ACCESS_TOKEN and not bound.startswith("127."):
             print("AVISO: sin autenticación en la red local. Define APKIT_TOKEN o usa --local para restringir el acceso.")
         server.serve_forever()

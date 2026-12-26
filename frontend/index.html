@@ -4,12 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>apkit — Código y documentos a proyecto APK</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-    rel="stylesheet"
-  />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234D4D8F'/%3E%3Cpath d='M9 23l7-15 7 15M12 18h8' fill='none' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E" />
   <script>
     (function () {
       try {
@@ -26,8 +21,8 @@
     :root {
       --primary: #7D7DFF;
       --secondary: #4D4D8F;
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --radius-sm: 4px;
       --radius-md: 6px;
       --radius-lg: 8px;
@@ -40,6 +35,7 @@
       --surface: #131322;
       --surface-subtle: #18182B;
       --border: #262645;
+      --border-control: #6C6CA0;
       --border-strong: #3A3A68;
       --text: #F4F4FF;
       --text-muted: #9D9DBE;
@@ -67,6 +63,7 @@
       --surface: #FFFFFF;
       --surface-subtle: #EFEFF7;
       --border: #DFDFEE;
+      --border-control: #81819F;
       --border-strong: #C1C1DC;
       --text: #16162A;
       --text-muted: #555578;
@@ -357,7 +354,7 @@
       justify-content: center;
       gap: 6px;
       padding: 28px 16px;
-      border: 1px dashed var(--border-strong);
+      border: 1px dashed var(--border-control);
       border-radius: var(--radius-md);
       background-color: var(--bg);
       text-align: center;
@@ -425,7 +422,7 @@
 
     /* Code editor */
     .code-wrap {
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-control);
       border-radius: var(--radius-md);
       overflow: hidden;
       background-color: var(--bg);
@@ -551,7 +548,7 @@
     .select {
       width: 100%;
       padding: 8px 10px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-control);
       border-radius: var(--radius-md);
       background-color: var(--bg);
       color: var(--text);
@@ -566,7 +563,7 @@
 
     .input:hover,
     .select:hover {
-      border-color: var(--border-strong);
+      border-color: var(--accent-text);
     }
 
     .field-note {
@@ -1255,6 +1252,12 @@
       }
     }
 
+    @media (max-width: 880px), (pointer: coarse) {
+      .input, .input.mono, .select, .code-editor, #icon-input { font-size: 16px; }
+      .mode-switch, .preview-tabs { gap: 4px; }
+      .mode-switch button, .preview-tabs button { min-height: 44px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition-duration: 0.01ms !important;
@@ -1719,7 +1722,8 @@
           return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
         }
         var lum = 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-        return lum > 0.52 ? '#101020' : '#FFFFFF';
+        // El mayor contraste WCAG; 0.0055 es la luminancia de #101020.
+        return (lum + 0.05) / (0.0055 + 0.05) > 1.05 / (lum + 0.05) ? '#101020' : '#FFFFFF';
       }
 
       function formatBytes(bytes) {
@@ -1984,9 +1988,18 @@
         // Se quitan los comentarios sin tocar las cadenas ("/*" dentro de comillas no abre nada).
         var clean = css.replace(/("(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?)|\/\*[\s\S]*?(?:\*\/|$)/g,
           function (all, text) { return text || ' '; });
-        var re = /\burl\(\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^)"'\s]+))?|@import\s*(?:"([^"\n]*)"|'([^'\n]*)')/gi;
+        // Escapes CSS (u\72l es url). Solo se decodifica lo que no cambia la estructura.
+        clean = clean.replace(/\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([\s\S]))/g, function (all, hex, one) {
+          var code = hex ? parseInt(hex, 16) : one.charCodeAt(0);
+          var ch = code < 128 ? String.fromCharCode(code) : '';
+          return /^[A-Za-z0-9@:\/._-]$/.test(ch) ? ch : all;
+        });
+        // Las cadenas y los escapes sueltos se consumen enteros: un "url(" dentro de ellos es solo texto.
+        var re = /\burl\(\s*(?:"((?:\\[\s\S]|[^"\\\n])*)"|'((?:\\[\s\S]|[^'\\\n])*)'|([^)"'\s]+))?|@import\s*(?:"((?:\\[\s\S]|[^"\\\n])*)"|'((?:\\[\s\S]|[^'\\\n])*)')|\\[\s\S]|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?/gi;
         var refs = [], m;
-        while ((m = re.exec(clean))) refs.push(m[1] || m[2] || m[3] || m[4] || m[5] || '');
+        while ((m = re.exec(clean))) {
+          if ('\\"\''.indexOf(m[0].charAt(0)) < 0) refs.push(m[1] || m[2] || m[3] || m[4] || m[5] || '');
+        }
         return refs;
       }
 

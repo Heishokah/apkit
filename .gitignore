@@ -10,3 +10,8 @@ templates/*/build/
 dist/
 .DS_Store
 Thumbs.db
+*.log
+*.diff
+*.bak
+/screenshots/
+/capturas/

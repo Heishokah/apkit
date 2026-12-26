@@ -711,13 +711,32 @@ public class MainActivity extends Activity {
                 + 0.0722 * channel(color & 0xFF);
     }
 
-    /** Iconos oscuros si el color real de la barra (statusBarColor del tema) es claro. */
+    /** true si el negro contrasta más que el blanco sobre ese color (WCAG). */
+    private static boolean prefersDarkIcons(int color) {
+        double l = luminance(color);
+        return (l + 0.05) / 0.05 > 1.05 / (l + 0.05);
+    }
+
+    /** API 21-22 no tiene iconos oscuros: se oscurece la barra hasta que los blancos se lean. */
+    private static int darkenForLightIcons(int color) {
+        while (prefersDarkIcons(color)) {
+            color = (color & 0xFF000000)
+                    | (((color >> 16) & 0xFF) * 4 / 5 << 16)
+                    | (((color >> 8) & 0xFF) * 4 / 5 << 8)
+                    | ((color & 0xFF) * 4 / 5);
+        }
+        return color;
+    }
+
+    /** Elige los iconos con más contraste sobre el color real de la barra. */
     private void applyStatusBarContrast() {
         if (Build.VERSION.SDK_INT < 23) {
-            return; // antes de API 23 no existen iconos oscuros
+            Window bar = getWindow();
+            bar.setStatusBarColor(darkenForLightIcons(bar.getStatusBarColor()));
+            return;
         }
         Window window = getWindow();
-        boolean light = luminance(window.getStatusBarColor()) > 0.52;
+        boolean light = prefersDarkIcons(window.getStatusBarColor());
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {

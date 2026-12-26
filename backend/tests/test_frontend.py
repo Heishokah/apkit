@@ -2,7 +2,7 @@
 
 No hay navegador ni jsdom: se prueba la lógica, no el diseño ni el comportamiento real del DOM.
 """
-import io, json, shutil, subprocess, tempfile, unittest, zipfile
+import io, json, re, shutil, subprocess, tempfile, unittest, zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -420,6 +420,22 @@ RESOURCE_CORPUS = [
     ('<p>Visita https://x.test o url(https://x.test)</p>', False),
     ('<img src="local.png" alt="src=https://x.test">', False),
     ('<img src="http://x.test/a.png">', False),
+    ('<style>a{content:"url(https://cdn.example/a.png)"}</style>', False),
+    ('<style>a{content:"url(//cdn.example/a.png)"}</style>', False),
+    ('<style>a{content:\'@import "https://x.test/a.css"\'}</style>', False),
+    ('<style>a{content:"\\" url(https://x.test/a.png)"}</style>', False),
+    ('<style>a{content:"\\""} b{x:url(https://x.test/a.png)}</style>', True),
+    ('<style>.a\\"b{x:url(https://x.test/a.png)}</style>', True),
+    ('<style>b{background: url("https://cdn.example/a.png")}</style>', True),
+    ('<style>.a{background:u\\72l(https://cdn.example/a.png)}</style>', True),
+    ('<style>.a{background:u\\72l("https://cdn.example/a.png")}</style>', True),
+    ('<style>.a{background:\\000075 rl(https://cdn.example/a.png)}</style>', True),
+    ('<style>.a{background:url(https:\\2f\\2f cdn.example/a.png)}</style>', True),
+    ('<style>@\\69mport "https://cdn.example/a.css";</style>', True),
+    ('<style>.a{background:url(/* c */"https://cdn.example/a.png")}</style>', True),
+    ('<style>.a{content:"u\\72l(https://x.test/a.png)"}</style>', False),
+    ('<style>.a{background:u\\\\72l(https://x.test/a.png)}</style>', False),
+    ('<style>/* u\\72l(https://x.test/a.png) */</style>', False),
 ]
 
 
@@ -446,6 +462,40 @@ class FormatGroupMarkupTests(unittest.TestCase):
             self.assertEqual((button["type"], group["role"]), ("button", "group"))
             self.assertTrue(group["aria-label"])
         self.assertFalse({"tab", "tablist", "tabpanel"} & set(roles))
+
+
+class StyleTests(unittest.TestCase):
+    PAGE = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def luminance(color):
+        parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def test_control_border_contrast(self):
+        for theme in ("dark", "light"):
+            block = re.search(r'\[data-theme="%s"\] \{(.*?)\}' % theme, self.PAGE, re.S)[1]
+            tokens = dict(re.findall(r"--([\w-]+): (#[0-9A-Fa-f]{6});", block))
+            for back in ("bg", "surface", "surface-subtle"):
+                low, high = sorted(map(self.luminance, (tokens["border-control"], tokens[back])))
+                with self.subTest(theme=theme, back=back):
+                    self.assertGreaterEqual((high + 0.05) / (low + 0.05), 3)
+
+    def test_mobile_rules_and_offline_head(self):
+        block = self.PAGE.split("@media (max-width: 880px), (pointer: coarse)")[1].split("@media")[0]
+        self.assertIn("font-size: 16px", block)
+        self.assertIn("min-height: 44px", block)
+        self.assertNotIn("fonts.g", self.PAGE)
+        self.assertIn('rel="icon" href="data:image/svg+xml,', self.PAGE)
+
+    @unittest.skipUnless(shutil.which("node"), "requiere Node")
+    def test_preview_text_uses_maximum_contrast(self):
+        source = re.search(r"function getContrastText\(.*?\n      }\n", self.PAGE, re.S)[0]
+        colors = ["#000000", "#4D4D8F", "#7D7DFF", "#808080", "#A0A0A0", "#FFFFFF", "#FFFF00"]
+        out = subprocess.run(["node", "-e", source + f"console.log(JSON.stringify({colors}.map(getContrastText)))"],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(out.stdout), ["#FFFFFF"] * 2 + ["#101020"] * 5)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node no está instalado: la lógica del frontend no se prueba")

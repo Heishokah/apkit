@@ -932,15 +932,34 @@ public class PdfActivity extends Activity {
         return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
     }
 
+    /** true si el negro contrasta más que el blanco sobre ese color (WCAG). */
+    private static boolean prefersDarkIcons(int color) {
+        double l = 0.2126 * channel((color >> 16) & 0xFF)
+                + 0.7152 * channel((color >> 8) & 0xFF) + 0.0722 * channel(color & 0xFF);
+        return (l + 0.05) / 0.05 > 1.05 / (l + 0.05);
+    }
+
+    /** API 21-22 no tiene iconos oscuros: se oscurece la barra hasta que los blancos se lean. */
+    private static int darkenForLightIcons(int color) {
+        while (prefersDarkIcons(color)) {
+            color = (color & 0xFF000000)
+                    | (((color >> 16) & 0xFF) * 4 / 5 << 16)
+                    | (((color >> 8) & 0xFF) * 4 / 5 << 8)
+                    | ((color & 0xFF) * 4 / 5);
+        }
+        return color;
+    }
+
     @SuppressWarnings("deprecation")
     private void applyStatusBarContrast() {
         if (Build.VERSION.SDK_INT < 23) {
+            Window bar = getWindow();
+            bar.setStatusBarColor(darkenForLightIcons(bar.getStatusBarColor()));
             return;
         }
         Window window = getWindow();
         int color = window.getStatusBarColor();
-        boolean light = 0.2126 * channel(Color.red(color)) + 0.7152 * channel(Color.green(color))
-                + 0.0722 * channel(Color.blue(color)) > 0.52;
+        boolean light = prefersDarkIcons(color);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
