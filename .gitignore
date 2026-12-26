@@ -1,5 +1,6 @@
 data/debug.keystore
 data/jobs/
+data/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -156,7 +156,6 @@ apkit/
 │   └── pdf-base/            # base.apk, fuentes y build_template.py
 ├── release.py               # Empaquetado verificado
 ├── requirements.txt         # Sin dependencias externas
-├── .gitattributes
 ├── .gitignore
 └── README.md
 ```
