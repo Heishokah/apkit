@@ -1981,7 +1981,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(final.parent.iterdir()), [final])
 
     def test_inventory_matches_the_real_project(self):
-        self.assertEqual(len(release.EXPECTED_FILES), 27)
+        self.assertEqual(len(release.EXPECTED_FILES), 29)
         for name in release.EXPECTED_FILES:
             self.assertTrue(Path(release.ROOT, name).is_file(), name)
 
@@ -1993,14 +1993,14 @@ class InventoryTests(unittest.TestCase):
         with patch.object(release, "ROOT", root):
             release.build()
         with zipfile.ZipFile(final) as zf:
-            self.assertEqual(len(zf.namelist()), 27)
+            self.assertEqual(len(zf.namelist()), 29)
 
     def test_complete_project_is_packaged(self):
         root, final = self.project()
         with patch.object(release, "ROOT", root):
             release.build()
         with zipfile.ZipFile(final) as zf:
-            self.assertEqual(len(zf.namelist()), 27)
+            self.assertEqual(len(zf.namelist()), 29)
 
     def test_unexpected_file_in_included_folder(self):
         root, final = self.project()

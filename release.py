@@ -8,7 +8,7 @@ import ast, io, os, struct, sys, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PATTERNS = [".gitignore", "README.md", "requirements.txt", "release.py", "backend/*.py",
+PATTERNS = [".gitignore", "LICENSE.md", "README.md", "SECURITY.md", "requirements.txt", "release.py", "backend/*.py",
             "backend/tests/*.py", "frontend/index.html"]
 for _t in ("webview-base", "pdf-base"):
     PATTERNS += [f"templates/{_t}/{n}" for n in ("base.apk", "build_template.py", "src/**/*")]
@@ -19,7 +19,9 @@ REQUIRED = ["backend/main.py", "frontend/index.html", "requirements.txt", "READM
 # Inventario exacto del release: si cambia el proyecto, se actualiza aquí a propósito.
 EXPECTED_FILES = frozenset({
     ".gitignore",
+    "LICENSE.md",
     "README.md",
+    "SECURITY.md",
     "backend/__init__.py",
     "backend/java_source.py",
     "backend/main.py",

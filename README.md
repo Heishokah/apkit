@@ -1,265 +1,253 @@
-# apkit v0.25
+# apkit
 
-**apkit** es una aplicación web local autocontenida que convierte proyectos web, documentos PDF y actividades Java en archivos **`.apk` de depuración firmados e instalables** directamente en tu equipo, sin depender de CI externo, Gradle ni AndroidX.
+Convierte un proyecto web, un PDF o una `Activity` en Java en un **APK de depuración firmado**, desde tu navegador y en tu propio equipo. Sin CI externo, Gradle ni AndroidX.
 
-- **Backend:** Python (exclusivamente biblioteca estándar).
-- **Frontend:** HTML, CSS y JavaScript planos (con vista previa local y paleta `#7D7DFF` / `#4D4D8F` en tema claro y oscuro).
-- **Plantillas Android:** sin Gradle, sin AndroidX y sin `android.support.*` (`minSdk 21`, `targetSdk 34`).
+**Versión 0.25** · Backend en Python (solo biblioteca estándar) · Interfaz en HTML, CSS y JavaScript sin dependencias
 
----
+## Índice
 
-## Motores disponibles
+- [Qué puedes compilar](#qué-puedes-compilar)
+- [Características](#características)
+- [Requisitos](#requisitos)
+- [Inicio rápido](#inicio-rápido)
+- [Configuración](#configuración)
+- [Seguridad y red](#seguridad-y-red)
+- [Cómo funciona](#cómo-funciona)
+- [Las apps generadas y sus limitaciones](#las-apps-generadas-y-sus-limitaciones)
+- [Solución de problemas](#solución-de-problemas)
+- [Desarrollo](#desarrollo)
 
-1. **HTML / Web (`.html`, `.htm`, `.zip`)**
-   - Empaqueta un archivo HTML o un proyecto `.zip` (con `index.html` en la raíz o dentro de una única carpeta) en la plantilla `templates/webview-base/base.apk`.
-   - Sirve los recursos desde el origen virtual `https://appassets.androidplatform.net/` con soporte para rutas relativas, `<video>` a pantalla completa, botón Atrás en Android 13+, selección de archivos y permisos configurables.
-   - Mantiene `MIXED_CONTENT_NEVER_ALLOW` (los recursos externos deben usar `https://`).
+## Qué puedes compilar
 
-2. **Java (`.java`)**
-   - Compila un único archivo `.java` que extienda `android.app.Activity` usando `aapt2`, `javac -proc:none`, `d8` (vía `classes.jar`), `zipalign` y `apksigner`.
-   - No incluye AndroidX ni `android.support.*`. Aplica el color de la barra de estado configurado, aunque el contraste de sus iconos debe ajustarlo el propio código Java.
+| Motor | Entrada | Resultado |
+|---|---|---|
+| HTML / Web | `.html`, `.htm`, `.zip` | App con WebView que sirve tus archivos desde `https://appassets.androidplatform.net/` |
+| Java | Un único `.java` | Tu propia `Activity`, compilada con las herramientas del SDK |
+| PDF | `.pdf` | Lector sin conexión basado en `PdfRenderer` |
 
-3. **PDF (`.pdf`)**
-   - Empaqueta el documento en la plantilla `templates/pdf-base/base.apk` con un visor nativo basado en `android.graphics.pdf.PdfRenderer`.
-   - Dos modos: **Lector** (`reader`) y **Secciones** (`sections`), extrayendo marcadores en `assets/pdf_config.json` (si no hay marcadores legibles, muestra un índice de miniaturas).
-   - Incluye zoom con pellizco, desplazamiento con inercia, diálogo *Ir a…* y modo oscuro sincronizado con el sistema (si se cambia manualmente dentro de la app, se guarda y respeta esa preferencia).
+En un `.zip`, `index.html` debe estar en la raíz o dentro de una única carpeta. El archivo Java debe estar en UTF-8, tener una clase `public` que extienda `Activity` (u otra subclase del SDK, como `ListActivity`) y no usar `androidx` ni `android.support`.
 
----
+## Características
+
+- Nombre, paquete, versión, orientación, icono y color de la barra de estado configurables.
+- Vista previa de icono, pantalla de inicio y app.
+- Permisos opcionales: `INTERNET`, `READ_MEDIA_IMAGES`, `CAMERA`, `ACCESS_FINE_LOCATION` y `RECORD_AUDIO`.
+- Aviso informativo cuando tu HTML o CSS carga recursos externos y necesitará `INTERNET`. No bloquea la compilación.
+- **Lector PDF:** modos Lector y Secciones (marcadores o miniaturas), zoom con pellizco, «Ir a…», recuerdo de la página y modos de color «Automático», «Invertir páginas» y «Papel original».
+- **WebView:** JavaScript y almacenamiento DOM, vídeo a pantalla completa, selección de archivos y botón Atrás.
+- Interfaz sin recursos externos: funciona sin conexión.
+- Límites de memoria, disco, concurrencia e intentos de acceso.
+- Pruebas automatizadas de backend y frontend.
 
 ## Requisitos
 
-- **Python 3.12+** (la limpieza usa `shutil.rmtree(..., onexc=...)`; solo biblioteca estándar, sin paquetes `pip`).
-- **JDK 17** y **Build-Tools `34.0.0`** son la combinación de referencia. El servidor admite otras (JDK 8+); los generadores de plantillas exigen la de referencia salvo `--allow-other-versions`.
-  - Herramientas: `java`, `javac`, `keytool`.
-- **Android SDK** (`ANDROID_HOME` o `ANDROID_SDK_ROOT` definido):
-  - `build-tools;34.0.0` (`aapt2`, `d8`, `zipalign`, `apksigner`). Las cuatro salen de **una sola carpeta**: la más alta `<= 34` que esté completa; si no hay, la completa más alta; si ninguna lo está, el `PATH` cuando tiene las cuatro. Nunca se completa una carpeta parcial con el `PATH`; el arranque indica qué falta.
-  - `platforms;android-34` (o `android-33`; se requiere API 33+ y se prefiere hasta 34 para conservar el color de la barra de estado).
-- **Apktool** (v3.x) en el `PATH` (necesario para los motores **HTML** y **PDF**).
+| Componente | Detalle |
+|---|---|
+| Python | 3.12 o superior. No requiere paquetes `pip` |
+| JDK | 17 es la referencia (`java`, `javac`, `keytool`) |
+| Android SDK | Build-Tools `34.0.0` (`aapt2`, `d8`, `zipalign`, `apksigner`) |
+| Plataforma Android | API 33 o 34, necesaria para el motor Java y para recompilar plantillas |
+| Apktool | En el `PATH`; necesario para los motores HTML y PDF |
+| Node.js | Opcional, para las pruebas de frontend |
 
-Ejemplo de instalación con `sdkmanager`:
-
-```bat
+```powershell
 sdkmanager "build-tools;34.0.0" "platforms;android-34"
 ```
 
----
+**Cómo se buscan las herramientas**
 
-## Estructura del proyecto
+- El SDK se toma de `ANDROID_HOME` o `ANDROID_SDK_ROOT`.
+- `java`, `javac` y `keytool` se buscan primero en `JAVA_HOME` y después en el `PATH`.
+- Las cuatro herramientas de Build-Tools salen de una sola carpeta: la más alta `<= 34` que esté completa o, si no hay, la más alta completa. Si ninguna lo está, se usa el `PATH` cuando contiene las cuatro.
+
+Al arrancar, el servidor indica qué carpeta usa y qué falta.
+
+## Inicio rápido
+
+```powershell
+git clone https://github.com/Heishokah/apkit.git
+cd apkit
+python backend/main.py
+```
+
+La consola muestra dos direcciones:
+
+- `http://127.0.0.1:8000` para este equipo.
+- `http://<IP_LAN>:8000` para un teléfono en la misma red.
+
+Para usarlo **solo en este equipo**:
+
+```powershell
+python backend/main.py --local
+```
+
+Para cambiar el puerto, añade `--port 8765`.
+
+En Linux o macOS los comandos son los mismos (usa `python3` si corresponde). Las instrucciones se han pensado principalmente para Windows.
+
+### Comprobar el entorno
+
+Abre `http://127.0.0.1:8000/api/health`. En `engines` verás qué motores están disponibles y en `missing_by_engine`, qué falta para cada uno. Los campos `ready` y `missing` se refieren solo al motor HTML.
+
+## Configuración
+
+| Variable | Por defecto | Efecto |
+|---|---|---|
+| `APKIT_HOST` | `0.0.0.0` | Dirección IPv4 de escucha (`--local` tiene prioridad) |
+| `APKIT_PORT` | `8000` | Puerto HTTP (`--port` tiene prioridad) |
+| `APKIT_LAN_IP` | automática | IPv4 que se anuncia para el teléfono al escuchar en `0.0.0.0` |
+| `APKIT_TOKEN` | vacío | Token de acceso a la API |
+| `APKIT_DATA` | `data/` | Carpeta de trabajos y keystore |
+| `APKIT_MAX_UPLOAD` | `20971520` | Tamaño máximo por archivo, en bytes (20 MiB es el tope) |
+| `APKIT_JOB_TTL` | `1800` | Segundos que se conserva un trabajo terminado |
+| `APKIT_MAX_BUILDS` | `2` | Compilaciones simultáneas (1 a 16) |
+| `APKIT_STEP_TIMEOUT` | `240` | Segundos máximos por comando externo |
+| `APKIT_KEYSTORE` | `data/debug.keystore` | Keystore de firma |
+| `APKIT_KEY_ALIAS` | `androiddebugkey` | Alias de la clave |
+| `APKIT_KEYSTORE_PASS` | `android` | Contraseña del keystore |
+| `APKIT_KEY_PASS` | `android` | Contraseña de la clave |
+| `APKIT_TEMPLATE` | `templates/webview-base/base.apk` | Plantilla WebView alternativa |
+| `APKIT_PDF_TEMPLATE` | `templates/pdf-base/base.apk` | Plantilla PDF alternativa |
+| `ANDROID_HOME`, `ANDROID_SDK_ROOT` | sin definir | Ubicación del Android SDK |
+| `JAVA_HOME` | sin definir | Ubicación del JDK |
+
+## Seguridad y red
+
+> **apkit no está pensado para exponerse a Internet.** Usa HTTP sin TLS: el token, la cookie, tu código y los APK viajan sin cifrar.
+
+- **Un solo equipo:** usa `--local`.
+- **Red local:** define `APKIT_TOKEN`, limita el puerto en el firewall y úsalo solo en redes de confianza. Sin token, cualquiera que alcance el puerto puede usar el servidor.
+
+```powershell
+$env:APKIT_TOKEN = "cambia-esto-por-una-frase-larga"
+python backend/main.py
+```
+
+En Linux o macOS: `APKIT_TOKEN="..." python3 backend/main.py`.
+
+El token debe tener al menos 16 caracteres ASCII, sin espacios, comillas, `,`, `;` ni `\`. La interfaz lo cambia por una cookie `HttpOnly`; no aparece en las URL. En el teléfono, introdúcelo en la web antes de descargar.
+
+### IP de la red local
+
+Solo se admite IPv4. La IP se elige por heurística: se prefiere `192.168.x.x`, después `10.x.x.x` y `172.16–31.x.x`, y se descartan direcciones no utilizables y `192.168.56.1` (VirtualBox). Con VPN o varios adaptadores puede equivocarse:
+
+```powershell
+$env:APKIT_LAN_IP = "192.168.1.50"
+```
+
+## Cómo funciona
+
+Los motores HTML y PDF parten de un APK precompilado (`base.apk`): apkit lo abre con Apktool, inserta tu contenido y tus ajustes, lo reconstruye, lo alinea y lo firma. El motor Java compila tu archivo con `aapt2`, `javac`, `d8`, `zipalign` y `apksigner`.
+
+Los APK se firman con una clave de depuración que se crea en `data/`. Sirven para instalar y probar, no para publicar en una tienda.
 
 ```text
 apkit/
 ├── backend/
-│   ├── main.py              # Servidor HTTP, validación, compilación y firma
-│   ├── java_source.py       # Análisis y saneamiento de archivos .java
-│   ├── pdf_outline.py       # Extractor ligero de marcadores PDF
+│   ├── main.py              # Servidor, validación, compilación y firma
+│   ├── java_source.py       # Análisis de archivos .java
+│   ├── pdf_outline.py       # Lectura de marcadores PDF
+│   ├── __init__.py
 │   └── tests/
-│       ├── test_backend.py  # Backend, release.py y reescritura de la plantilla
-│       └── test_frontend.py # Lógica de index.html en Node (se omite sin Node)
 ├── frontend/
-│   └── index.html           # Interfaz web en un solo archivo
+│   └── index.html           # Interfaz web completa
 ├── templates/
-│   ├── webview-base/        # Plantilla WebView y build_template.py
-│   └── pdf-base/            # Plantilla PDF y build_template.py
-├── release.py               # Empaqueta y verifica dist/apkit_v0.25.zip
-├── data/                    # Generado en local (ignorado por Git: keystore y jobs)
+│   ├── webview-base/        # base.apk, fuentes y build_template.py
+│   └── pdf-base/            # base.apk, fuentes y build_template.py
+├── release.py               # Empaquetado verificado
+├── requirements.txt         # Sin dependencias externas
+├── .gitattributes
 ├── .gitignore
 └── README.md
 ```
 
----
+### API
 
-## Preparación inicial
+| Método y ruta | Uso |
+|---|---|
+| `GET /` | Interfaz web |
+| `GET /api/health` | Estado de motores y herramientas |
+| `GET /api/status` | Trabajos, bytes pendientes y disco usado (protegida) |
+| `POST /api/auth`, `POST /api/logout` | Iniciar y cerrar sesión |
+| `POST /api/validate` | Validar sin compilar (protegida) |
+| `POST /api/builds` | Crear una compilación (protegida) |
+| `GET /api/builds/<id>` | Estado y logs (protegida) |
+| `GET`, `HEAD /api/builds/<id>/download` | Descargar el APK (protegida) |
 
-### 1. Compilar las plantillas base
+«Protegida» significa que exige sesión cuando hay `APKIT_TOKEN`. Las peticiones `POST` usan `application/json`.
 
-`templates/webview-base/base.apk` y `templates/pdf-base/base.apk` se generan una vez, y de nuevo si cambia el código Java o el manifiesto. Cada generador usa `aapt2`, `d8` y `zipalign` de **una sola carpeta**, alinea con `zipalign -f -p 4`, comprueba que `resources.arsc` empiece en un múltiplo de 4 y solo entonces sustituye `base.apk`.
+### Límites
 
-```powershell
-python templates\webview-base\build_template.py
-python templates\pdf-base\build_template.py
-```
+| Recurso | Límite |
+|---|---|
+| Archivo subido | 20 MiB |
+| Fuentes pendientes | 80 MiB reservados |
+| Trabajos en cola o compilando | 8 |
+| Disco para trabajos | 1 GiB |
+| Intentos de acceso fallidos | 5 por IP y minuto |
 
-Antes de compilar imprimen las herramientas elegidas. Ejemplo (las rutas y el número de parche dependen de tu equipo):
+El límite de fuentes pendientes no equivale al consumo máximo de memoria, que puede ser mayor durante una subida.
 
-```text
-JDK: javac 17.0.12 (C:\Program Files\Java\jdk-17)
-Build-Tools: 34.0.0 (C:\Users\tu-usuario\AppData\Local\Android\Sdk\build-tools\34.0.0)
-```
+## Las apps generadas y sus limitaciones
 
-Sin JDK 17 o sin Build-Tools `34.0.0` completa terminan con un error. `--allow-other-versions` permite continuar con otra combinación (nunca mezclando carpetas) y deja un `AVISO` en la consola.
-
-### 2. Iniciar el servidor
-
-```bat
-python backend\main.py
-```
-
-Por defecto escucha en `0.0.0.0:8000`. Solo se admite **IPv4** (`127.0.0.1`, `0.0.0.0` o una IP IPv4); `::1` y `::` se rechazan.
-
-- `python backend\main.py --local` escucha solo en `127.0.0.1`.
-- `python backend\main.py --port 8765` cambia el puerto.
-- Solo puede haber una instancia por carpeta `APKIT_DATA`.
-
-Abre:
-
-- En el PC: `http://127.0.0.1:8000`
-- En el teléfono (misma red Wi-Fi): `http://<IP_LAN_DEL_PC>:8000`
-
-La consola imprime ambos enlaces por separado. La IP de red local se elige de forma heurística (se descartan loopback, `169.254.x.x`, multicast y el adaptador «solo anfitrión» de VirtualBox, y se prefiere `192.168.x.x`, luego `10.x` y `172.16–31.x`). Con VPN o varios adaptadores puede no ser la correcta: fíjala con `APKIT_LAN_IP`. Si no hay ninguna utilizable, no se ofrece enlace para el teléfono.
-
-Sin `APKIT_TOKEN`, cualquiera que alcance el puerto puede usar el servidor. Para usarlo solo en este equipo, emplea `--local`; para la red local, define `APKIT_TOKEN` y limita el puerto en el firewall. No lo expongas a Internet.
-
-La interfaz no carga recursos externos (usa las fuentes del sistema), así que funciona sin conexión.
-
-### 3. Verificar estado (`/api/health`)
-
-Abre `http://127.0.0.1:8000/api/health` y comprueba que:
-
-- `"ready": true` y `"missing": []`.
-- `"engines"` devuelva `"html": true`, `"java": true` y `"pdf": true`.
-- `"tools"` muestre únicamente booleanos (`true`/`false`), sin exponer rutas absolutas del equipo.
-
----
-
-## Variables de entorno opcionales
-
-| Variable | Por defecto | Descripción |
-|---|---|---|
-| `APKIT_HOST` | `0.0.0.0` | Interfaz de escucha del servidor |
-| `APKIT_PORT` | `8000` | Puerto HTTP |
-| `APKIT_LAN_IP` | *(automática)* | IPv4 que se anuncia para el teléfono cuando se escucha en `0.0.0.0` |
-| `APKIT_DATA` | `data/` | Carpeta de trabajos temporales y keystore |
-| `APKIT_TOKEN` | *(vacío)* | Token que exige la API (ver abajo) |
-| `APKIT_MAX_UPLOAD` | `20971520` (20 MiB, también es el máximo) | Tamaño máximo de archivo subido |
-| `APKIT_JOB_TTL` | `1800` (30 min) | Tiempo de vida de los APK terminados |
-| `APKIT_MAX_BUILDS` | `2` | Compilaciones simultáneas |
-| `APKIT_STEP_TIMEOUT` | `240` | Tiempo límite por comando externo (s) |
-| `APKIT_KEYSTORE` | `data/debug.keystore` | Ruta al keystore de firma |
-| `APKIT_KEY_ALIAS` | `androiddebugkey` | Alias de la clave |
-| `APKIT_KEYSTORE_PASS` | `android` | Contraseña del keystore |
-| `APKIT_KEY_PASS` | `android` | Contraseña de la clave |
-| `APKIT_TEMPLATE` | `templates/webview-base/base.apk` | Ruta alternativa a la plantilla WebView |
-| `APKIT_PDF_TEMPLATE` | `templates/pdf-base/base.apk` | Ruta alternativa a la plantilla PDF |
-
----
-
-## Acceso con token
-
-```bat
-set APKIT_TOKEN=una-frase-larga-sin-espacios
-python backend\main.py
-```
-
-La web muestra una barra para introducirlo; el servidor responde con una cookie `HttpOnly` (el token no se guarda en el navegador ni viaja en URLs). Usa al menos 16 caracteres ASCII, sin espacios, `;`, `,`, comillas ni `\`. En el teléfono, abre primero la web e introduce el token; después ya funcionan los enlaces de descarga.
-
-> **Advertencia:** `apkit` usa HTTP sin TLS. El token, la cookie, tu código y los APK viajan **sin cifrar** por la red local. Úsalo solo en redes de confianza, o con `--local`.
-
----
-
-## Límites y fronteras
-
-| Qué | Límite | Alcance |
-|---|---|---|
-| Archivo subido (`MAX_UPLOAD`) | 20 MiB | Después de decodificar Base64 |
-| Fuentes pendientes | 80 MiB reservados | Cuenta bytes reservados, **no** el pico de RAM de Python, que puede ser varias veces mayor mientras se lee una subida |
-| Disco (`MAX_JOBS_DISK_BYTES`) | 1 GiB | Solo `JOBS_DIR` (`data/jobs`); no incluye temporales de Java/Apktool fuera de ella |
-| Diagnóstico HTML/CSS | 1 MB por archivo, 8 MB en total | Si se supera, se avisa de que es parcial |
-| Trabajos pendientes | 8 | En cola o compilando |
-| Intentos de acceso | 5 fallos por IP y minuto; 1024 IP registradas | Con el registro lleno, las IP nuevas comparten 20 fallos por minuto; `127.0.0.1` queda fuera de ese cupo |
-
-- `GET /api/status` (protegido) devuelve trabajos por estado, bytes pendientes y disco usado, sin rutas.
-- Un trabajo correcto conserva solo el APK. Los intermedios de un trabajo **con error** se quedan hasta que caduca (`APKIT_JOB_TTL`), salvo que se detuviera por falta de disco.
-
----
-
-## Comportamiento de las apps generadas
-
-- **Barra de estado:** se usan iconos negros o blancos según cuál contraste más con el color. Android 5.0–5.1 (API 21–22) no admite iconos oscuros: en esas versiones, un color claro se **oscurece** hasta que los iconos blancos se lean, así que no coincidirá con el elegido ni con la vista previa.
-- **Vídeo y audio incluidos en la app (WebView):** los archivos locales se sirven completos, sin peticiones HTTP `Range`. Avanzar, retroceder o reproducir archivos grandes puede fallar o ir lento, según la versión de Android System WebView.
-
----
+- **Versiones de Android:** `minSdk 21` (Android 5.0) y `targetSdk 34`.
+- **Barra de estado:** en HTML y PDF, los iconos son negros o blancos según el mayor contraste WCAG. Android 5.0–5.1 no admite iconos oscuros, así que un color claro se **oscurece** y no coincidirá con el elegido.
+- **Java:** se aplica el color de la barra, pero el contraste de sus iconos depende de tu código. En Android 13+ no se invoca `onBackPressed()`; usa `getOnBackInvokedDispatcher()`.
+- **Vídeo y audio locales (WebView):** no hay soporte HTTP `Range`/`206`. Avanzar, retroceder o reproducir archivos grandes puede fallar o ir lento.
+- **Descargas (WebView):** la app no gestiona descargas; los enlaces `<a download>` a archivos locales no funcionan.
+- **Recursos `http://` (WebView):** el contenido mixto está bloqueado. Usa `https://`.
+- **Marcadores PDF:** si están comprimidos o cifrados no se leen, y la app muestra miniaturas.
+- **PDF con contraseña:** el lector no puede abrirlos.
 
 ## Solución de problemas
 
-| Respuesta | Causa habitual | Qué hacer |
+| Síntoma | Causa habitual | Solución |
 |---|---|---|
-| `401` | Falta el token o caducó la sesión | Introdúcelo en la barra de acceso |
-| `403` | `Origin` distinto del servidor | Abre la web desde la misma dirección a la que envía |
-| `408` | La subida tardó más de 60 s | Acércate al router o sube un archivo menor |
-| `411` / `415` | Cliente sin `Content-Length` o sin `Content-Type: application/json` | Corrige el cliente |
-| `413` | El cuerpo o el archivo superan el límite | Reduce el proyecto |
-| `429` | Demasiados intentos, subidas o trabajos | Espera y reintenta. Tras 5 fallos de acceso por IP hay que esperar un minuto |
-| `503` | Demasiadas conexiones a la vez | Reintenta |
-| `507` | `data/jobs` llegó a 1 GiB | Espera a que caduquen los trabajos |
+| Falta una herramienta | SDK, JDK o Apktool sin detectar | Revisa `/api/health` y las variables de entorno |
+| El teléfono no conecta | Firewall, VPN, IP errónea o red aislada | Permite Python en redes privadas, pausa la VPN o usa `APKIT_LAN_IP` |
+| `400` | Datos o archivo no válidos | Lee el mensaje de error |
+| `401` | Falta el token o la sesión | Introduce el token |
+| `403` | El origen no coincide | Abre la web con la misma dirección a la que envía |
+| `404` / `410` | Trabajo caducado o APK borrado | Vuelve a compilar |
+| `408` | La subida tardó demasiado | Mejora la conexión o reduce el archivo |
+| `409` | El APK aún no está listo | Espera a que termine |
+| `413` | Archivo o solicitud demasiado grandes | Reduce el proyecto |
+| `429` | Demasiados intentos, subidas o trabajos | Espera y reintenta |
+| `503` | Demasiadas conexiones | Reintenta |
+| `507` | Sin espacio para trabajos | Espera a que caduquen |
+| Android no actualiza la app | Cambió la clave de firma | Desinstala la versión anterior |
 
-- **Windows: el teléfono no conecta.** Permite `python.exe` en el Firewall (redes privadas), desactiva o pausa Cloudflare WARP y otras VPN, y comprueba que la Wi-Fi no aísla a los invitados.
-- **`onBackPressed()` en Java:** en Android 13+ no se invoca, porque se compila con `enableOnBackInvokedCallback="true"`. Usa `getOnBackInvokedDispatcher()`.
-- **`release.py` rechaza `webview-base/base.apk` («Discrepancia en assets/www/index.html»):** el APK se generó con una versión anterior de `build_template.py`. En Windows, ejecuta `python templates\webview-base\build_template.py` y vuelve a empaquetar.
-- **Firma:** si borras `data/debug.keystore`, se crea otro y Android no actualizará las apps ya instaladas: desinstálalas primero.
+No compartas la carpeta `data/`: contiene tu keystore.
 
----
+## Desarrollo
 
-## Empaquetar
+### Recompilar las plantillas
 
-```bat
-python release.py
-```
-
-Crea `dist/apkit_v0.25.zip` solo si todas las verificaciones pasan; si fallan, conserva el ZIP válido anterior. Comprueba CRC, cabeceras, colisiones de nombres, que `resources.arsc` esté alineado en ambos `base.apk` y que las rutas sean exactamente las de `EXPECTED_FILES` (al añadir o quitar un archivo del proyecto hay que actualizar esa lista).
-
-`python release.py --allow-unaligned` convierte solo el fallo de alineación en un aviso, para generar un ZIP de trabajo. No lo distribuyas.
-
-No compartas `data/` (contiene el keystore y los trabajos). Si usas Git y el keystore llegó a añadirse, retíralo con `git rm --cached data/debug.keystore`. `release.py` no detecta un `base.apk` anterior al código Java: regenera las plantillas antes de empaquetar.
-
----
-
-## Pruebas físicas pendientes
-
-Nada de esta lista se da por verificado para v0.25.
-
-**Windows 11** (PowerShell, desde la carpeta del proyecto)
+Solo es necesario si cambias sus fuentes, recursos o manifiestos:
 
 ```powershell
-python templates\webview-base\build_template.py
-python templates\pdf-base\build_template.py
-$bt = "$env:ANDROID_HOME\build-tools\34.0.0"
-foreach ($t in "webview-base", "pdf-base") {
-    & "$bt\zipalign.exe" -c -v 4 "templates\$t\base.apk"
-    if ($LASTEXITCODE) { throw "base.apk de $t sin alinear" }
-}
-python -c "import release, pathlib; [release.check_alignment(pathlib.Path('templates', t, 'base.apk').read_bytes()) or print(t, 'resources.arsc mod 4 = 0') for t in ('webview-base', 'pdf-base')]"
-Get-FileHash templates\webview-base\base.apk, templates\pdf-base\base.apk -Algorithm SHA256
+python templates/webview-base/build_template.py
+python templates/pdf-base/build_template.py
+```
+
+Exigen JDK 17 y Build-Tools `34.0.0`; `--allow-other-versions` permite otra combinación.
+
+### Pruebas
+
+```powershell
 python -m unittest discover -s backend/tests -v
+```
+
+Las pruebas que necesitan Node.js o un JDK se omiten si no están disponibles.
+
+### Empaquetar
+
+```powershell
 python release.py
 ```
 
-- [ ] Los comandos anteriores terminan sin errores.
-- [ ] Compilación real con los tres motores (HTML, Java, PDF).
-- [ ] Teclado y lector de pantalla (NVDA) en el selector de formato y en la vista previa.
+Genera `dist/apkit_v0.25.zip` tras verificar integridad, inventario y alineación. No detecta plantillas desactualizadas: recompílalas antes si cambiaste Java. `--allow-unaligned` es solo para paquetes de trabajo que no vayas a distribuir.
 
-**Teléfono Android**
-- [ ] PDF: doble toque, pellizco y desplazamiento.
-- [ ] PDF: «Automático», «Invertir páginas» y «Papel original», también en una pantalla de 320 dp.
-- [ ] Rotación conservando página, zoom y modo de color.
-- [ ] Doble toque rápido en «Descargar APK»: una sola descarga.
-- [ ] TalkBack: el selector de formato anuncia cada botón y cuál está pulsado.
-- [ ] `onBackPressed()` / gesto Atrás.
-- [ ] Acceso con token por LAN y descarga con cookie desde Chrome Android.
-- [ ] Vídeo incluido en una app WebView: reproducir, avanzar y retroceder (sin soporte `Range`).
-- [ ] Barra de estado con `#A0A0A0`, `#7D7DFF`, `#FFFF00` y, en API 21–22, con un color claro.
+## Licencia y seguridad
 
----
-
-## Pruebas automatizadas
-
-```bat
-python -m unittest discover -s backend/tests -v
-```
-
-La suite cubre validación de manifiestos, colores, `apktool.yml`, orden de versiones y `.dex`, seguridad de archivos `.zip`, análisis Java, extracción de marcadores PDF, límites de cola/cabeceras HTTP, desconexiones, limpieza de trabajos con descargas activas, ocultación de rutas en `/api/health`, presupuestos de memoria, disco y logs, diagnóstico HTML, el límite de intentos de acceso, `release.py`, la reescritura, alineación y versiones de las plantillas y la lógica del frontend (con un DOM simulado, sin navegador).
-
----
-
-## Seguridad y buenas prácticas
-
-- **Límites de red:** los logs de compilación (`GET /api/builds/<id>`) conservan las rutas de las herramientas para facilitar la depuración en tu PC; usa `apkit` únicamente en redes de confianza.
+Distribuido bajo la licencia [MIT](LICENSE.md). Para reportar vulnerabilidades, consulta [SECURITY.md](SECURITY.md).
